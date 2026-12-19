@@ -219,6 +219,7 @@
     <string name="videoformat_hevcalways">Предпочитать HEVC</string>
     <string name="pacing_latency">Предпочтительна наименьшая задержка</string>
     <string name="pacing_balanced">Сбалансированно</string>
+    <string name="pacing_scheduled">По расписанию (экспериментально)</string>
     <string name="pacing_smoothness">Предпочтительно наиболее плавное видео (может значительно увеличить задержку)</string>
     <string name="title_checkbox_enable_audiofx">Включить поддержку системного эквалайзера</string>
     <string name="summary_checkbox_absolute_mouse_mode">Может сделать движения мыши естественней для удаленного рабочего стола, но несовместимо с большинством игр.</string>

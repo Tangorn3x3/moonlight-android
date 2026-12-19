@@ -36,6 +36,7 @@ import android.os.Process;
 import android.os.SystemClock;
 import android.util.Range;
 import android.view.Choreographer;
+import android.view.Display;
 import android.view.SurfaceHolder;
 
 public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements Choreographer.FrameCallback {
@@ -118,6 +119,8 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private LinkedBlockingQueue<Integer> outputBufferQueue = new LinkedBlockingQueue<>();
     private static final int OUTPUT_BUFFER_QUEUE_LIMIT = 2;
     private long lastRenderedFrameTimeNanos;
+    private FrameScheduler frameScheduler;
+    private CompositorWaker compositorWaker;
     private HandlerThread choreographerHandlerThread;
     private Handler choreographerHandler;
 
@@ -952,7 +955,20 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             return;
         }
 
+        if (compositorWaker != null) {
+            // This must be the first thing we do, because it has to happen right after V-sync
+            compositorWaker.requestPass();
+        }
+
         frameTimeNanos -= UiHelper.getDisplay(activity).getAppVsyncOffsetNanos();
+
+        if (frameScheduler != null) {
+            // The renderer thread releases frames itself in this mode. It only needs V-sync timing.
+            frameScheduler.onVsync(frameTimeNanos);
+            doCodecRecoveryIfRequired(CR_FLAG_CHOREOGRAPHER);
+            Choreographer.getInstance().postFrameCallback(this);
+            return;
+        }
 
         // Don't render unless a new frame is due. This prevents microstutter when streaming
         // at a frame rate that doesn't match the display (such as 60 FPS on 120 Hz).
@@ -993,13 +1009,16 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     }
 
     private void startChoreographerThread() {
-        if (prefs.framePacing != PreferenceConfiguration.FRAME_PACING_BALANCED) {
+        if (prefs.framePacing != PreferenceConfiguration.FRAME_PACING_BALANCED && frameScheduler == null) {
             // Not using Choreographer in this pacing mode
             return;
         }
 
         // We use a separate thread to avoid any main thread delays from delaying rendering
-        choreographerHandlerThread = new HandlerThread("Video - Choreographer", Process.THREAD_PRIORITY_DEFAULT + Process.THREAD_PRIORITY_MORE_FAVORABLE);
+        int threadPriority = compositorWaker != null ?
+                Process.THREAD_PRIORITY_URGENT_DISPLAY :
+                Process.THREAD_PRIORITY_DEFAULT + Process.THREAD_PRIORITY_MORE_FAVORABLE;
+        choreographerHandlerThread = new HandlerThread("Video - Choreographer", threadPriority);
         choreographerHandlerThread.start();
 
         // Start the frame callbacks
@@ -1010,6 +1029,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                 Choreographer.getInstance().postFrameCallback(MediaCodecDecoderRenderer.this);
             }
         });
+    }
+
+    private long getReleaseTimeNs() {
+        long now = System.nanoTime();
+        return frameScheduler != null ? frameScheduler.schedule(now) : now;
     }
 
     private void startRendererThread()
@@ -1049,7 +1073,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                 else {
                                     // Use a PTS that will cause this frame to be dropped if another comes in within
                                     // the same V-sync period
-                                    videoDecoder.releaseOutputBuffer(lastIndex, System.nanoTime());
+                                    videoDecoder.releaseOutputBuffer(lastIndex, getReleaseTimeNs());
                                 }
 
                                 activeWindowVideoStats.totalFramesRendered++;
@@ -1179,6 +1203,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     @Override
     public void start() {
+        if (prefs.framePacing == PreferenceConfiguration.FRAME_PACING_SCHEDULED) {
+            Display streamDisplay = UiHelper.getDisplay(activity);
+            frameScheduler = new FrameScheduler(streamDisplay.getRefreshRate(),
+                    streamDisplay.getPresentationDeadlineNanos(), refreshRate);
+            compositorWaker = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? new CompositorWaker() : null;
+        }
+
         startRendererThread();
         startChoreographerThread();
     }
@@ -1248,6 +1279,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     @Override
     public void cleanup() {
+        if (compositorWaker != null) {
+            compositorWaker.release();
+            compositorWaker = null;
+        }
+
         videoDecoder.release();
     }
 
