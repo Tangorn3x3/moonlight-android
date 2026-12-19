@@ -65,6 +65,9 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
     private ShortcutHelper shortcutHelper;
     private ComputerManagerService.ComputerManagerBinder managerBinder;
     private boolean freezeUpdates, runningPolling, inForeground, completeOnCreateCalled;
+
+    // The PC to open as soon as it's online, or null if there's nothing to open
+    private String autoOpenComputerUuid;
     private final ServiceConnection serviceConnection = new ServiceConnection() {
         public void onServiceConnected(ComponentName className, IBinder binder) {
             final ComputerManagerService.ComputerManagerBinder localBinder =
@@ -189,6 +192,10 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         // Assume we're in the foreground when created to avoid a race
         // between binding to CMS and onResume()
         inForeground = true;
+
+        if (savedInstanceState == null) {
+            autoOpenComputerUuid = PreferenceConfiguration.getLastComputerUuid(this);
+        }
 
         // Create a GLSurfaceView to fetch GLRenderer unless we have
         // a cached result already.
@@ -315,6 +322,7 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
         super.onPause();
 
         inForeground = false;
+        autoOpenComputerUuid = null;
         stopComputerUpdates(false);
     }
 
@@ -739,6 +747,12 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
 
         // Notify the view that the data has changed
         pcGridAdapter.notifyDataSetChanged();
+
+        if (inForeground && details.uuid.equals(autoOpenComputerUuid) &&
+                details.state == ComputerDetails.State.ONLINE && details.pairState == PairState.PAIRED) {
+            autoOpenComputerUuid = null;
+            doAppList(details, false, false);
+        }
     }
 
     @Override

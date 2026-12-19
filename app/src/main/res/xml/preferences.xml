@@ -80,6 +80,13 @@
             android:title="@string/title_checkbox_usb_bind_all"
             android:summary="@string/summary_checkbox_usb_bind_all"
             android:defaultValue="false" />
+        <MultiSelectListPreference
+            android:key="quick_menu_buttons"
+            android:title="@string/title_quick_menu_buttons"
+            android:summary="@string/summary_quick_menu_buttons"
+            android:entries="@array/quick_menu_button_names"
+            android:entryValues="@array/quick_menu_button_values"
+            android:defaultValue="@array/quick_menu_buttons_default" />
         <CheckBoxPreference
             android:key="checkbox_mouse_emulation"
             android:title="@string/title_checkbox_mouse_emulation"
@@ -129,6 +136,16 @@
     </PreferenceCategory>
     <PreferenceCategory android:title="@string/category_input_settings"
         android:key="category_input_settings">
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_tv_remote_mouse_speed"
+            android:defaultValue="100"
+            seekbar:min="25"
+            android:max="300"
+            seekbar:step="5"
+            seekbar:keyStep="25"
+            android:summary="@string/summary_seekbar_tv_remote_mouse_speed"
+            android:text="@string/suffix_seekbar_tv_remote_mouse_speed"
+            android:title="@string/title_seekbar_tv_remote_mouse_speed" />
         <CheckBoxPreference
             android:key="checkbox_touchscreen_trackpad"
             android:title="@string/title_checkbox_touchscreen_trackpad"
@@ -235,6 +252,11 @@
             android:key="checkbox_reduce_refresh_rate"
             android:title="@string/title_checkbox_reduce_refresh_rate"
             android:summary="@string/summary_checkbox_reduce_refresh_rate"
+            android:defaultValue="false" />
+        <CheckBoxPreference
+            android:key="checkbox_boost_decoder"
+            android:title="@string/title_checkbox_boost_decoder"
+            android:summary="@string/summary_checkbox_boost_decoder"
             android:defaultValue="false" />
         <CheckBoxPreference
             android:key="checkbox_disable_warnings"

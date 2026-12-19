@@ -7,7 +7,14 @@ import android.os.Build;
 import android.preference.PreferenceManager;
 import android.view.Display;
 
+import com.limelight.R;
+import com.limelight.nvstream.input.ControllerPacket;
 import com.limelight.nvstream.jni.MoonBridge;
+
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.Set;
 
 public class PreferenceConfiguration {
     public enum FormatOption {
@@ -22,6 +29,20 @@ public class PreferenceConfiguration {
         RIGHT,
         LEFT
     }
+
+    // Keep this in sync with R.array.quick_menu_button_values!
+    private static final Map<String, Integer> QUICK_MENU_BUTTON_FLAGS = Map.of(
+            "start", ControllerPacket.PLAY_FLAG,
+            "select", ControllerPacket.BACK_FLAG,
+            "l1", ControllerPacket.LB_FLAG,
+            "r1", ControllerPacket.RB_FLAG,
+            "l3", ControllerPacket.LS_CLK_FLAG,
+            "r3", ControllerPacket.RS_CLK_FLAG,
+            "a", ControllerPacket.A_FLAG,
+            "b", ControllerPacket.B_FLAG,
+            "x", ControllerPacket.X_FLAG,
+            "y", ControllerPacket.Y_FLAG
+    );
 
     private static final String LEGACY_RES_FPS_PREF_STRING = "list_resolution_fps";
     private static final String LEGACY_ENABLE_51_SURROUND_PREF_STRING = "checkbox_51_surround";
@@ -64,6 +85,10 @@ public class PreferenceConfiguration {
     private static final String ABSOLUTE_MOUSE_MODE_PREF_STRING = "checkbox_absolute_mouse_mode";
     private static final String ENABLE_AUDIO_FX_PREF_STRING = "checkbox_enable_audiofx";
     private static final String REDUCE_REFRESH_RATE_PREF_STRING = "checkbox_reduce_refresh_rate";
+    private static final String BOOST_DECODER_PREF_STRING = "checkbox_boost_decoder";
+    private static final String QUICK_MENU_BUTTONS_PREF_STRING = "quick_menu_buttons";
+    private static final String TV_REMOTE_MOUSE_SPEED_PREF_STRING = "seekbar_tv_remote_mouse_speed";
+    private static final String LAST_COMPUTER_UUID_PREF_STRING = "last_computer_uuid";
     private static final String FULL_RANGE_PREF_STRING = "checkbox_full_range";
     private static final String GAMEPAD_TOUCHPAD_AS_MOUSE_PREF_STRING = "checkbox_gamepad_touchpad_as_mouse";
     private static final String GAMEPAD_MOTION_SENSORS_PREF_STRING = "checkbox_gamepad_motion_sensors";
@@ -104,6 +129,8 @@ public class PreferenceConfiguration {
     private static final boolean DEFAULT_ABSOLUTE_MOUSE_MODE = false;
     private static final boolean DEFAULT_ENABLE_AUDIO_FX = false;
     private static final boolean DEFAULT_REDUCE_REFRESH_RATE = false;
+    private static final boolean DEFAULT_BOOST_DECODER = false;
+    private static final int DEFAULT_TV_REMOTE_MOUSE_SPEED = 100;
     private static final boolean DEFAULT_FULL_RANGE = false;
     private static final boolean DEFAULT_GAMEPAD_TOUCHPAD_AS_MOUSE = false;
     private static final boolean DEFAULT_GAMEPAD_MOTION_SENSORS = true;
@@ -152,6 +179,9 @@ public class PreferenceConfiguration {
     public boolean absoluteMouseMode;
     public boolean enableAudioFx;
     public boolean reduceRefreshRate;
+    public boolean boostDecoder;
+    public int quickMenuButtonFlags;
+    public int tvRemoteMouseSpeedPercentage;
     public boolean fullRange;
     public boolean gamepadMotionSensors;
     public boolean gamepadTouchpadAsMouse;
@@ -367,6 +397,27 @@ public class PreferenceConfiguration {
             // Should never get here
             return FormatOption.AUTO;
         }
+    }
+
+    public static String getLastComputerUuid(Context context) {
+        return PreferenceManager.getDefaultSharedPreferences(context).getString(LAST_COMPUTER_UUID_PREF_STRING, null);
+    }
+
+    public static void setLastComputerUuid(Context context, String uuid) {
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putString(LAST_COMPUTER_UUID_PREF_STRING, uuid)
+                .apply();
+    }
+
+    private static int getQuickMenuButtonFlags(Context context, SharedPreferences prefs) {
+        Set<String> defaultButtons = new HashSet<>(Arrays.asList(
+                context.getResources().getStringArray(R.array.quick_menu_buttons_default)));
+
+        int flags = 0;
+        for (String button : prefs.getStringSet(QUICK_MENU_BUTTONS_PREF_STRING, defaultButtons)) {
+            flags |= QUICK_MENU_BUTTON_FLAGS.getOrDefault(button, 0);
+        }
+        return flags;
     }
 
     private static int getFramePacingValue(Context context) {
@@ -601,6 +652,9 @@ public class PreferenceConfiguration {
         config.absoluteMouseMode = prefs.getBoolean(ABSOLUTE_MOUSE_MODE_PREF_STRING, DEFAULT_ABSOLUTE_MOUSE_MODE);
         config.enableAudioFx = prefs.getBoolean(ENABLE_AUDIO_FX_PREF_STRING, DEFAULT_ENABLE_AUDIO_FX);
         config.reduceRefreshRate = prefs.getBoolean(REDUCE_REFRESH_RATE_PREF_STRING, DEFAULT_REDUCE_REFRESH_RATE);
+        config.boostDecoder = prefs.getBoolean(BOOST_DECODER_PREF_STRING, DEFAULT_BOOST_DECODER);
+        config.tvRemoteMouseSpeedPercentage = prefs.getInt(TV_REMOTE_MOUSE_SPEED_PREF_STRING, DEFAULT_TV_REMOTE_MOUSE_SPEED);
+        config.quickMenuButtonFlags = getQuickMenuButtonFlags(context, prefs);
         config.fullRange = prefs.getBoolean(FULL_RANGE_PREF_STRING, DEFAULT_FULL_RANGE);
         config.gamepadTouchpadAsMouse = prefs.getBoolean(GAMEPAD_TOUCHPAD_AS_MOUSE_PREF_STRING, DEFAULT_GAMEPAD_TOUCHPAD_AS_MOUSE);
         config.gamepadMotionSensors = prefs.getBoolean(GAMEPAD_MOTION_SENSORS_PREF_STRING, DEFAULT_GAMEPAD_MOTION_SENSORS);

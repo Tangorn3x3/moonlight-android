@@ -5,6 +5,7 @@ import com.limelight.binding.PlatformBinding;
 import com.limelight.binding.audio.AndroidAudioRenderer;
 import com.limelight.binding.input.ControllerHandler;
 import com.limelight.binding.input.KeyboardTranslator;
+import com.limelight.binding.input.TvRemoteHandler;
 import com.limelight.binding.input.capture.InputCaptureManager;
 import com.limelight.binding.input.capture.InputCaptureProvider;
 import com.limelight.binding.input.touch.AbsoluteTouchContext;
@@ -30,6 +31,7 @@ import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.preferences.GlPreferences;
 import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.GameGestures;
+import com.limelight.ui.QuickMenu;
 import com.limelight.ui.StreamView;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.ServerHelper;
@@ -86,13 +88,19 @@ import java.lang.reflect.Method;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.List;
 import java.util.Locale;
 
 
 public class Game extends Activity implements SurfaceHolder.Callback,
         OnGenericMotionListener, OnTouchListener, NvConnectionListener, EvdevListener,
-        OnSystemUiVisibilityChangeListener, GameGestures, StreamView.InputCallbacks,
+        OnSystemUiVisibilityChangeListener, GameGestures, TvRemoteHandler.Listener, StreamView.InputCallbacks,
         PerfOverlayListener, UsbDriverService.UsbDriverStateListener, View.OnKeyListener {
+    private static final int QUICK_MENU_CLOSE_DELAY_MS = 250;
+
+    private static final int TV_REMOTE_MODE_OVERLAY_MS = 2000;
+    private static final int SHORTCUT_PRESS_MS = 50;
+
     private int lastButtonState = 0;
 
     // Only 2 touches are supported
@@ -111,6 +119,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private static final int THREE_FINGER_TAP_THRESHOLD = 300;
 
     private ControllerHandler controllerHandler;
+    private TvRemoteHandler tvRemoteHandler;
     private KeyboardTranslator keyboardTranslator;
     private VirtualController virtualController;
 
@@ -145,6 +154,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private boolean isHidingOverlays;
     private TextView notificationOverlayView;
+    private TextView tvRemoteModeOverlayView;
+    private final Runnable hideTvRemoteMode = () -> tvRemoteModeOverlayView.setVisibility(View.GONE);
     private int requestedNotificationOverlayVisibility = View.GONE;
     private TextView performanceOverlayView;
 
@@ -270,6 +281,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         notificationOverlayView = findViewById(R.id.notificationOverlay);
+        tvRemoteModeOverlayView = findViewById(R.id.tvRemoteModeOverlay);
 
         performanceOverlayView = findViewById(R.id.performanceOverlay);
 
@@ -489,6 +501,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 PlatformBinding.getCryptoProvider(this), serverCert);
         controllerHandler = new ControllerHandler(this, conn, this, prefConfig);
         keyboardTranslator = new KeyboardTranslator();
+        tvRemoteHandler = new TvRemoteHandler(conn, keyboardTranslator,
+                prefConfig.width, prefConfig.tvRemoteMouseSpeedPercentage, this);
 
         InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         inputManager.registerInputDeviceListener(keyboardTranslator, null);
@@ -766,6 +780,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // We can't guarantee the state of modifiers keys which may have
         // lifted while focus was not on us. Clear the modifier state.
         this.modifierFlags = 0;
+
+        if (!hasFocus && tvRemoteHandler != null) {
+            tvRemoteHandler.releaseAll();
+        }
 
         // With Android native pointer capture, capture is lost when focus is lost,
         // so it must be requested again when focus is regained.
@@ -1378,6 +1396,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             return true;
         }
 
+        if (isTvRemoteInput(event) && tvRemoteHandler.handleKeyDown(event)) {
+            return true;
+        }
+
         boolean handled = false;
 
         if (ControllerHandler.isGameControllerDevice(event.getDevice())) {
@@ -1430,6 +1452,31 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         return true;
     }
 
+    private boolean isTvRemoteInput(KeyEvent event) {
+        // Until we're connected, the back button must be able to cancel the connection
+        return connected && grabbedInput && ControllerHandler.isTvRemote(event.getDevice());
+    }
+
+    @Override
+    public void onTvRemoteModeChanged(TvRemoteHandler.Mode mode) {
+        tvRemoteModeOverlayView.setText(mode == TvRemoteHandler.Mode.MOUSE ?
+                R.string.tv_remote_mode_mouse : R.string.tv_remote_mode_player);
+        tvRemoteModeOverlayView.setVisibility(View.VISIBLE);
+
+        tvRemoteModeOverlayView.removeCallbacks(hideTvRemoteMode);
+        tvRemoteModeOverlayView.postDelayed(hideTvRemoteMode, TV_REMOTE_MODE_OVERLAY_MS);
+    }
+
+    @Override
+    public void onTvRemoteMenuRequested() {
+        openQuickMenu((short) 0);
+    }
+
+    @Override
+    public void onTvRemoteDisconnectRequested() {
+        finish();
+    }
+
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
         return handleKeyUp(event) || super.onKeyUp(keyCode, event);
@@ -1460,6 +1507,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             // Always return true, otherwise the back press will be propagated
             // up to the parent and finish the activity.
+            return true;
+        }
+
+        if (isTvRemoteInput(event) && tvRemoteHandler.handleKeyUp(event)) {
             return true;
         }
 
@@ -1535,6 +1586,47 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         LimeLog.info("Toggling keyboard overlay");
         InputMethodManager inputManager = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
         inputManager.toggleSoftInput(0, 0);
+    }
+
+    @Override
+    public void openQuickMenu(short controllerNumber) {
+        if (!connected || isFinishing()) {
+            return;
+        }
+
+        new QuickMenu(this, List.of(
+                // The keyboard can only be shown once our window has focus again
+                QuickMenu.Item.action(R.string.quick_menu_keyboard,
+                        () -> streamView.postDelayed(this::toggleKeyboard, QUICK_MENU_CLOSE_DELAY_MS)),
+                QuickMenu.Item.action(R.string.quick_menu_guide,
+                        () -> controllerHandler.pressGuideButton(controllerNumber)),
+                QuickMenu.Item.action(R.string.quick_menu_right_click, this::sendRightClick),
+                QuickMenu.Item.submenu(R.string.quick_menu_windows, List.of(
+                        QuickMenu.Item.action(R.string.quick_menu_switch_window,
+                                () -> sendShortcut(KeyEvent.KEYCODE_ALT_LEFT, KeyboardPacket.MODIFIER_ALT, KeyEvent.KEYCODE_TAB)),
+                        QuickMenu.Item.action(R.string.quick_menu_minimize_windows,
+                                () -> sendShortcut(KeyEvent.KEYCODE_META_LEFT, KeyboardPacket.MODIFIER_META, KeyEvent.KEYCODE_D)))),
+                QuickMenu.Item.action(R.string.quick_menu_close_window,
+                        () -> sendShortcut(KeyEvent.KEYCODE_ALT_LEFT, KeyboardPacket.MODIFIER_ALT, KeyEvent.KEYCODE_F4)),
+                QuickMenu.Item.action(R.string.quick_menu_disconnect, this::finish)
+        )).show();
+    }
+
+    private void sendRightClick() {
+        conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_RIGHT);
+        conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_RIGHT);
+    }
+
+    private void sendShortcut(int modifierKeyCode, byte modifier, int keyCode) {
+        short modifierKey = keyboardTranslator.translate(modifierKeyCode, -1);
+        short key = keyboardTranslator.translate(keyCode, -1);
+
+        conn.sendKeyboardInput(modifierKey, KeyboardPacket.KEY_DOWN, modifier, (byte) 0);
+        conn.sendKeyboardInput(key, KeyboardPacket.KEY_DOWN, modifier, (byte) 0);
+        streamView.postDelayed(() -> {
+            conn.sendKeyboardInput(key, KeyboardPacket.KEY_UP, modifier, (byte) 0);
+            conn.sendKeyboardInput(modifierKey, KeyboardPacket.KEY_UP, (byte) 0, (byte) 0);
+        }, SHORTCUT_PRESS_MS);
     }
 
     private byte getLiTouchTypeFromEvent(MotionEvent event) {
@@ -2264,6 +2356,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             updatePipAutoEnter();
 
             controllerHandler.stop();
+            tvRemoteHandler.releaseAll();
 
             // Update GameManager state to indicate we're no longer in game
             UiHelper.notifyStreamEnded(this);
@@ -2483,6 +2576,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         computer.uuid = Game.this.getIntent().getStringExtra(EXTRA_PC_UUID);
         ShortcutHelper shortcutHelper = new ShortcutHelper(this);
         shortcutHelper.reportComputerShortcutUsed(computer);
+        PreferenceConfiguration.setLastComputerUuid(this, computer.uuid);
         if (appName != null) {
             // This may be null if launched from the "Resume Session" PC context menu item
             shortcutHelper.reportGameLaunched(computer, app);

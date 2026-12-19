@@ -60,6 +60,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     private static final int MAXIMUM_BUMPER_UP_DELAY_MS = 100;
 
     private static final int START_DOWN_TIME_MOUSE_MODE_MS = 750;
+    private static final int GUIDE_BUTTON_PRESS_MS = 100;
 
     private static final int MINIMUM_BUTTON_DOWN_TIME_MS = 25;
 
@@ -328,6 +329,13 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
 
     private static boolean hasGamepadButtons(InputDevice device) {
         return (device.getSources() & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD;
+    }
+
+    public static boolean isTvRemote(InputDevice device) {
+        return device != null &&
+                !hasJoystickAxes(device) && !hasGamepadButtons(device) &&
+                (device.getSources() & InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD &&
+                device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC;
     }
 
     public static boolean isGameControllerDevice(InputDevice device) {
@@ -2323,6 +2331,39 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
     }
 
+    private void updateQuickMenuCombo(GenericControllerContext context) {
+        int combo = prefConfig.quickMenuButtonFlags;
+
+        if (combo != 0 && context.inputMap == combo) {
+            context.pendingQuickMenu = true;
+        }
+        else if ((context.inputMap & ~combo) != 0) {
+            // More buttons were pressed, so this is some other combo
+            context.pendingQuickMenu = false;
+        }
+        else if (context.pendingQuickMenu && context.inputMap == 0) {
+            // Wait for the combo to lift, so the host doesn't see any buttons stuck down
+            context.pendingQuickMenu = false;
+            mainThreadHandler.post(() -> gestures.openQuickMenu(context.controllerNumber));
+        }
+    }
+
+    public void pressGuideButton(short controllerNumber) {
+        sendGuideButton(controllerNumber, ControllerPacket.SPECIAL_BUTTON_FLAG);
+        mainThreadHandler.postDelayed(() -> sendGuideButton(controllerNumber, 0), GUIDE_BUTTON_PRESS_MS);
+    }
+
+    private void sendGuideButton(short controllerNumber, int buttonFlags) {
+        if (stopped) {
+            return;
+        }
+
+        conn.sendControllerInput(controllerNumber, getActiveControllerMask(), buttonFlags,
+                (byte) 0, (byte) 0,
+                (short) 0, (short) 0,
+                (short) 0, (short) 0);
+    }
+
     public boolean handleButtonUp(KeyEvent event) {
         InputDeviceContext context = getContextForEvent(event);
         if (context == null) {
@@ -2369,7 +2410,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             // any action.
             if ((context.inputMap & ControllerPacket.PLAY_FLAG) != 0 &&
                     event.getEventTime() - context.startDownTime > ControllerHandler.START_DOWN_TIME_MOUSE_MODE_MS &&
-                    prefConfig.mouseEmulation) {
+                    prefConfig.mouseEmulation && !context.pendingQuickMenu) {
                 context.toggleMouseEmulation();
             }
             context.inputMap &= ~ControllerPacket.PLAY_FLAG;
@@ -2551,6 +2592,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
 
         sendControllerInputPacket(context);
+        updateQuickMenuCombo(context);
 
         if (context.pendingExit && context.inputMap == 0) {
             // All buttons from the quit combo are lifted. Finish the activity now.
@@ -2722,6 +2764,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             return false;
         }
 
+        updateQuickMenuCombo(context);
+
         // Start+Back+LB+RB is the quit combo
         if (context.inputMap == (ControllerPacket.BACK_FLAG | ControllerPacket.PLAY_FLAG |
                                  ControllerPacket.LB_FLAG | ControllerPacket.RB_FLAG)) {
@@ -2755,8 +2799,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
 
         // If there is a physical select button, we'll use Start+Select as the special button combo
-        // otherwise we'll use Start+RB.
-        if (!context.hasMode) {
+        // otherwise we'll use Start+RB. The quick menu takes priority if it uses the same buttons.
+        if (!context.hasMode && !context.pendingQuickMenu) {
             if (context.hasSelect) {
                 if (context.inputMap == (ControllerPacket.PLAY_FLAG | ControllerPacket.BACK_FLAG)) {
                     context.inputMap &= ~(ControllerPacket.PLAY_FLAG | ControllerPacket.BACK_FLAG);
@@ -2840,6 +2884,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         context.inputMap = buttonFlags;
 
         sendControllerInputPacket(context);
+        updateQuickMenuCombo(context);
     }
 
     @Override
@@ -2879,6 +2924,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         public short controllerNumber;
 
         public int inputMap = 0;
+        public boolean pendingQuickMenu;
         public byte leftTrigger = 0x00;
         public byte rightTrigger = 0x00;
         public short rightStickX = 0x0000;

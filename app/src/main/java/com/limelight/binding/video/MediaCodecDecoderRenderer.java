@@ -446,6 +446,17 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         return this.videoFormat;
     }
 
+    private void applyDecoderBoost(MediaFormat mediaFormat, int tryNumber) {
+        // If the decoder rejects this, the next tries will work without it
+        if (!prefs.boostDecoder || tryNumber > 0 || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return;
+        }
+
+        // Realtime priority makes some decoders crash if they can't satisfy the operating rate
+        mediaFormat.setInteger(MediaFormat.KEY_OPERATING_RATE, Short.MAX_VALUE);
+        mediaFormat.setInteger(MediaFormat.KEY_PRIORITY, 1);
+    }
+
     private MediaFormat createBaseMediaFormat(String mimeType) {
         MediaFormat videoFormat = MediaFormat.createVideoFormat(mimeType, initialWidth, initialHeight);
 
@@ -648,6 +659,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
             // This will try low latency options until we find one that works (or we give up).
             boolean newFormat = MediaCodecHelper.setDecoderLowLatencyOptions(mediaFormat, selectedDecoderInfo, tryNumber);
+            applyDecoderBoost(mediaFormat, tryNumber);
 
             // Throw the underlying codec exception on the last attempt if the caller requested it
             if (tryConfigureDecoder(selectedDecoderInfo, mediaFormat, !newFormat && throwOnCodecError)) {
@@ -955,12 +967,11 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             return;
         }
 
-        if (compositorWaker != null) {
-            // This must be the first thing we do, because it has to happen right after V-sync
-            compositorWaker.requestPass();
-        }
-
         frameTimeNanos -= UiHelper.getDisplay(activity).getAppVsyncOffsetNanos();
+
+        if (compositorWaker != null) {
+            compositorWaker.onVsync(frameTimeNanos);
+        }
 
         if (frameScheduler != null) {
             // The renderer thread releases frames itself in this mode. It only needs V-sync timing.
@@ -1207,7 +1218,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             Display streamDisplay = UiHelper.getDisplay(activity);
             frameScheduler = new FrameScheduler(streamDisplay.getRefreshRate(),
                     streamDisplay.getPresentationDeadlineNanos(), refreshRate);
-            compositorWaker = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q ? new CompositorWaker() : null;
+            compositorWaker = CompositorWaker.create(streamDisplay.getRefreshRate());
         }
 
         startRendererThread();
@@ -1279,11 +1290,6 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
     @Override
     public void cleanup() {
-        if (compositorWaker != null) {
-            compositorWaker.release();
-            compositorWaker = null;
-        }
-
         videoDecoder.release();
     }
 

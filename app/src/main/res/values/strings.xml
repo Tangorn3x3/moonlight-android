@@ -238,6 +238,25 @@
     <string name="category_advanced_settings">Advanced Settings</string>
     <string name="title_unlock_fps">Unlock all possible frame rates</string>
     <string name="summary_unlock_fps">Streaming at 90 or 120 FPS may reduce latency on high-end devices but can cause lag or instability on devices that can\'t support it</string>
+    <string name="tv_remote_mode_mouse">Remote: mouse</string>
+    <string name="tv_remote_mode_player">Remote: media player</string>
+    <string name="title_quick_menu">Moonlight</string>
+    <string name="quick_menu_keyboard">Show keyboard</string>
+    <string name="quick_menu_guide">Press the Guide button</string>
+    <string name="quick_menu_right_click">Right-click</string>
+    <string name="quick_menu_windows">Windows</string>
+    <string name="quick_menu_submenu_title" translatable="false">%1$s ▸</string>
+    <string name="quick_menu_minimize_windows">Minimize all windows (Win+D)</string>
+    <string name="title_seekbar_tv_remote_mouse_speed">Remote cursor speed</string>
+    <string name="summary_seekbar_tv_remote_mouse_speed">How fast the cursor moves when you hold an arrow button on the TV remote</string>
+    <string name="suffix_seekbar_tv_remote_mouse_speed">%</string>
+    <string name="quick_menu_switch_window">Switch to the previous window (Alt+Tab)</string>
+    <string name="quick_menu_close_window">Close the window (Alt+F4)</string>
+    <string name="quick_menu_disconnect">Disconnect</string>
+    <string name="title_quick_menu_buttons">Quick menu buttons</string>
+    <string name="summary_quick_menu_buttons">Press all selected gamepad buttons together during a stream to open the quick menu. Select none to turn it off.</string>
+    <string name="title_checkbox_boost_decoder">Run the decoder at maximum speed (experimental)</string>
+    <string name="summary_checkbox_boost_decoder">May reduce decoding latency. Disable this if streams crash, freeze, or don\'t start.</string>
     <string name="title_checkbox_reduce_refresh_rate">Allow refresh rate reduction</string>
     <string name="summary_checkbox_reduce_refresh_rate">Lower display refresh rates can save power at the expense of some additional video latency</string>
     <string name="title_checkbox_disable_warnings">Disable warning messages</string>
