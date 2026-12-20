@@ -2344,7 +2344,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         else if (context.pendingQuickMenu && context.inputMap == 0) {
             // Wait for the combo to lift, so the host doesn't see any buttons stuck down
             context.pendingQuickMenu = false;
-            mainThreadHandler.post(() -> gestures.openQuickMenu(context.controllerNumber));
+            mainThreadHandler.post(() -> gestures.openGamepadMenu(context.controllerNumber,
+                    context.mouseEmulationActive, context::toggleMouseEmulation));
         }
     }
 

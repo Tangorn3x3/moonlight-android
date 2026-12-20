@@ -15,6 +15,8 @@ import com.limelight.nvstream.http.PairingManager;
 import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.AdapterFragment;
 import com.limelight.ui.AdapterFragmentCallbacks;
+import com.limelight.ui.AppBackdrop;
+import com.limelight.update.AppUpdater;
 import com.limelight.utils.CacheHelper;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.ServerHelper;
@@ -51,6 +53,7 @@ import org.xmlpull.v1.XmlPullParserException;
 
 public class AppView extends Activity implements AdapterFragmentCallbacks {
     private AppGridAdapter appGridAdapter;
+    private AppBackdrop appBackdrop;
     private String uuidString;
     private ShortcutHelper shortcutHelper;
 
@@ -302,6 +305,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
 
         showHiddenApps = getIntent().getBooleanExtra(SHOW_HIDDEN_APPS_EXTRA, false);
         uuidString = getIntent().getStringExtra(UUID_EXTRA);
+        appBackdrop = new AppBackdrop(this, uuidString);
 
         SharedPreferences hiddenAppsPrefs = getSharedPreferences(HIDDEN_APPS_PREF_FILENAME, MODE_PRIVATE);
         for (String hiddenAppIdStr : hiddenAppsPrefs.getStringSet(uuidString, new HashSet<String>())) {
@@ -363,6 +367,7 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
 
         SpinnerDialog.closeDialogs(this);
         Dialog.closeDialogs();
+        appBackdrop.release();
 
         if (managerBinder != null) {
             unbindService(serviceConnection);
@@ -378,12 +383,14 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
 
         inForeground = true;
         startComputerUpdates();
+        AppUpdater.getInstance(this).onActivityResumed(this);
     }
 
     @Override
     protected void onPause() {
         super.onPause();
 
+        AppUpdater.getInstance(this).onActivityPaused();
         inForeground = false;
         stopComputerUpdates();
     }
@@ -643,9 +650,30 @@ public class AppView extends Activity implements AdapterFragmentCallbacks {
                 }
             }
         });
+        listView.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
+            @Override
+            public void onItemSelected(AdapterView<?> parent, View itemView, int position, long id) {
+                selectBackdrop(position);
+            }
+
+            @Override
+            public void onNothingSelected(AdapterView<?> parent) {
+                // Keep the background of the last selected app
+            }
+        });
         UiHelper.applyStatusBarPadding(listView);
         registerForContextMenu(listView);
         listView.requestFocus();
+
+        // The list doesn't report the item that is selected when it gets the focus for the first time
+        listView.getViewTreeObserver().addOnGlobalLayoutListener(() -> selectBackdrop(listView.getSelectedItemPosition()));
+    }
+
+    private void selectBackdrop(int position) {
+        if (position >= 0 && position < appGridAdapter.getCount()) {
+            AppObject selectedApp = (AppObject) appGridAdapter.getItem(position);
+            appBackdrop.select(selectedApp.app.getAppId());
+        }
     }
 
     public static class AppObject {

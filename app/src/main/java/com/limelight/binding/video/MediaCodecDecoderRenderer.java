@@ -121,6 +121,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private long lastRenderedFrameTimeNanos;
     private FrameScheduler frameScheduler;
     private CompositorWaker compositorWaker;
+
+    // Only exists while the performance overlay is enabled
+    private DisplayStats displayStats;
     private HandlerThread choreographerHandlerThread;
     private Handler choreographerHandler;
 
@@ -673,10 +676,14 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             }
         }
 
-        if (USE_FRAME_RENDER_TIME && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        if ((USE_FRAME_RENDER_TIME || prefs.enablePerfOverlay) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             videoDecoder.setOnFrameRenderedListener(new MediaCodec.OnFrameRenderedListener() {
                 @Override
                 public void onFrameRendered(MediaCodec mediaCodec, long presentationTimeUs, long renderTimeNanos) {
+                    if (displayStats != null) {
+                        displayStats.onFrameShown(presentationTimeUs, renderTimeNanos);
+                    }
+
                     long delta = (renderTimeNanos / 1000000L) - (presentationTimeUs / 1000);
                     if (delta >= 0 && delta < 1000) {
                         if (USE_FRAME_RENDER_TIME) {
@@ -1047,6 +1054,21 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         return frameScheduler != null ? frameScheduler.schedule(now) : now;
     }
 
+    private void recordDecodedFrame(long presentationTimeUs) {
+        if (displayStats != null) {
+            displayStats.onFrameDecoded(presentationTimeUs);
+        }
+    }
+
+    private void appendDisplayStats(StringBuilder overlayText) {
+        DisplayStats.Summary displaySummary = displayStats != null ? displayStats.takeSummary() : null;
+        if (displaySummary != null) {
+            overlayText.append('\n').append(context.getString(R.string.perf_overlay_shownfps, displaySummary.getShownFps()));
+            overlayText.append('\n').append(context.getString(R.string.perf_overlay_displaywait,
+                    displaySummary.getAverageWaitMs(), displaySummary.getMaxWaitMs()));
+        }
+    }
+
     private void startRendererThread()
     {
         rendererThread = new Thread() {
@@ -1062,6 +1084,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                             int lastIndex = outIndex;
 
                             numFramesOut++;
+                            recordDecodedFrame(presentationTimeUs);
 
                             // Render the latest frame now if frame pacing isn't in balanced mode
                             if (prefs.framePacing != PreferenceConfiguration.FRAME_PACING_BALANCED) {
@@ -1073,6 +1096,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
 
                                     lastIndex = outIndex;
                                     presentationTimeUs = info.presentationTimeUs;
+                                    recordDecodedFrame(presentationTimeUs);
                                 }
 
                                 if (prefs.framePacing == PreferenceConfiguration.FRAME_PACING_MAX_SMOOTHNESS ||
@@ -1219,6 +1243,10 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             frameScheduler = new FrameScheduler(streamDisplay.getRefreshRate(),
                     streamDisplay.getPresentationDeadlineNanos(), refreshRate);
             compositorWaker = CompositorWaker.create(streamDisplay.getRefreshRate());
+        }
+
+        if (prefs.enablePerfOverlay) {
+            displayStats = new DisplayStats(UiHelper.getDisplay(activity).getRefreshRate());
         }
 
         startRendererThread();
@@ -1450,6 +1478,7 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                             (float)lastTwo.totalHostProcessingLatency / 10 / lastTwo.framesWithHostProcessingLatency)).append('\n');
                 }
                 sb.append(context.getString(R.string.perf_overlay_dectime, decodeTimeMs));
+                appendDisplayStats(sb);
                 perfListener.onPerfUpdate(sb.toString());
             }
 

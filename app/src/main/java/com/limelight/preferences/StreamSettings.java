@@ -28,6 +28,8 @@ import android.view.ViewGroup;
 import android.view.WindowInsets;
 
 import com.limelight.LimeLog;
+import com.limelight.BuildConfig;
+import com.limelight.update.AppUpdater;
 import com.limelight.PcView;
 import com.limelight.R;
 import com.limelight.binding.video.MediaCodecHelper;
@@ -104,6 +106,18 @@ public class StreamSettings extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        AppUpdater.getInstance(this).onActivityResumed(this);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        AppUpdater.getInstance(this).onActivityPaused();
+    }
+
+    @Override
     // NOTE: This will NOT be called on Android 13+ with android:enableOnBackInvokedCallback="true"
     public void onBackPressed() {
         finish();
@@ -124,6 +138,20 @@ public class StreamSettings extends Activity {
     public static class SettingsFragment extends PreferenceFragment {
         private int nativeResolutionStartIndex = Integer.MAX_VALUE;
         private boolean nativeFramerateShown = false;
+
+        private void initializeUpdatePreference() {
+            Preference updatePreference = findPreference("check_update");
+            if (AppUpdater.isSupported()) {
+                updatePreference.setSummary(getString(R.string.summary_check_update, BuildConfig.VERSION_NAME));
+                updatePreference.setOnPreferenceClickListener(clickedPreference -> {
+                    AppUpdater.getInstance(getActivity()).checkNow();
+                    return true;
+                });
+            }
+            else {
+                getPreferenceScreen().removePreference(findPreference("category_about"));
+            }
+        }
 
         private void setValue(String preferenceKey, String value) {
             ListPreference pref = (ListPreference) findPreference(preferenceKey);
@@ -275,6 +303,7 @@ public class StreamSettings extends Activity {
             super.onCreate(savedInstanceState);
 
             addPreferencesFromResource(R.xml.preferences);
+            initializeUpdatePreference();
             PreferenceScreen screen = getPreferenceScreen();
 
             // hide on-screen controls category on non touch screen devices

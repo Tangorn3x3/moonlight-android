@@ -31,17 +31,19 @@ import com.limelight.nvstream.jni.MoonBridge;
 import com.limelight.preferences.GlPreferences;
 import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.GameGestures;
+import com.limelight.ui.LoadingScreen;
 import com.limelight.ui.QuickMenu;
 import com.limelight.ui.StreamView;
+import com.limelight.ui.TextInputDialog;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.ServerHelper;
 import com.limelight.utils.ShortcutHelper;
-import com.limelight.utils.SpinnerDialog;
 import com.limelight.utils.UiHelper;
 
 import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.app.PictureInPictureParams;
 import android.app.PictureInPictureUiState;
 import android.app.Service;
@@ -88,6 +90,8 @@ import java.lang.reflect.Method;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 
@@ -96,10 +100,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         OnGenericMotionListener, OnTouchListener, NvConnectionListener, EvdevListener,
         OnSystemUiVisibilityChangeListener, GameGestures, TvRemoteHandler.Listener, StreamView.InputCallbacks,
         PerfOverlayListener, UsbDriverService.UsbDriverStateListener, View.OnKeyListener {
-    private static final int QUICK_MENU_CLOSE_DELAY_MS = 250;
-
     private static final int TV_REMOTE_MODE_OVERLAY_MS = 2000;
     private static final int SHORTCUT_PRESS_MS = 50;
+    private static final int STREAM_INFO_MS = 5000;
+    private static final int KBPS_PER_MBPS = 1000;
+
+    // An unassigned Windows key code that does nothing when pressed
+    private static final short UNASSIGNED_KEY = (short) 0x80E8;
 
     private int lastButtonState = 0;
 
@@ -120,6 +127,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private ControllerHandler controllerHandler;
     private TvRemoteHandler tvRemoteHandler;
+    private boolean hostCursorHidden = false;
     private KeyboardTranslator keyboardTranslator;
     private VirtualController virtualController;
 
@@ -127,7 +135,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private SharedPreferences tombstonePrefs;
 
     private NvConnection conn;
-    private SpinnerDialog spinner;
+    private LoadingScreen loadingScreen;
     private boolean displayedFailureDialog = false;
     private boolean connecting = false;
     private boolean connected = false;
@@ -155,6 +163,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private boolean isHidingOverlays;
     private TextView notificationOverlayView;
     private TextView tvRemoteModeOverlayView;
+    private TextView streamInfoOverlayView;
+    private final Runnable hideStreamInfo = () -> streamInfoOverlayView.setVisibility(View.GONE);
+    private boolean hostHdrEnabled = false;
     private final Runnable hideTvRemoteMode = () -> tvRemoteModeOverlayView.setVisibility(View.GONE);
     private int requestedNotificationOverlayVisibility = View.GONE;
     private TextView performanceOverlayView;
@@ -223,9 +234,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // Inflate the content
         setContentView(R.layout.activity_game);
 
-        // Start the spinner
-        spinner = SpinnerDialog.displayDialog(this, getResources().getString(R.string.conn_establishing_title),
-                getResources().getString(R.string.conn_establishing_msg), true);
+        loadingScreen = new LoadingScreen(this);
 
         // Read the stream preferences
         prefConfig = PreferenceConfiguration.readPreferences(this);
@@ -282,6 +291,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         notificationOverlayView = findViewById(R.id.notificationOverlay);
         tvRemoteModeOverlayView = findViewById(R.id.tvRemoteModeOverlay);
+        streamInfoOverlayView = findViewById(R.id.streamInfoOverlay);
 
         performanceOverlayView = findViewById(R.id.performanceOverlay);
 
@@ -332,6 +342,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         byte[] derCertData = Game.this.getIntent().getByteArrayExtra(EXTRA_SERVER_CERT);
 
         app = new NvApp(appName != null ? appName : "app", appId, appSupportsHdr);
+        loadingScreen.show(appName != null ? appName : pcName, getIntent().getStringExtra(EXTRA_PC_UUID), appId);
 
         X509Certificate serverCert = null;
         try {
@@ -502,7 +513,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         controllerHandler = new ControllerHandler(this, conn, this, prefConfig);
         keyboardTranslator = new KeyboardTranslator();
         tvRemoteHandler = new TvRemoteHandler(conn, keyboardTranslator,
-                prefConfig.width, prefConfig.tvRemoteMouseSpeedPercentage, this);
+                prefConfig.width, prefConfig.height, prefConfig.tvRemoteMouseSpeedPercentage, this);
 
         InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         inputManager.registerInputDeviceListener(keyboardTranslator, null);
@@ -535,10 +546,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         if (!decoderRenderer.isAvcSupported()) {
-            if (spinner != null) {
-                spinner.dismiss();
-                spinner = null;
-            }
+            loadingScreen.hide();
 
             // If we can't find an AVC decoder, we can't proceed
             Dialog.displayDialog(this, getResources().getString(R.string.conn_error_title),
@@ -714,6 +722,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             performanceOverlayView.setVisibility(View.GONE);
             notificationOverlayView.setVisibility(View.GONE);
+            streamInfoOverlayView.setVisibility(View.GONE);
 
             // Disable sensors while in PiP mode
             if (controllerHandler != null) {
@@ -1122,7 +1131,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     protected void onStop() {
         super.onStop();
 
-        SpinnerDialog.closeDialogs(this);
         Dialog.closeDialogs();
 
         if (virtualController != null) {
@@ -1369,6 +1377,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public boolean handleKeyDown(KeyEvent event) {
+        // Until the stream starts, the system handles keys, so the back button cancels the connection
+        if (loadingScreen.isVisible()) {
+            return false;
+        }
+
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
@@ -1459,6 +1472,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public void onTvRemoteModeChanged(TvRemoteHandler.Mode mode) {
+        setHostCursorHidden(mode == TvRemoteHandler.Mode.PLAYER);
+        streamInfoOverlayView.setText(getStreamInfo());
+
         tvRemoteModeOverlayView.setText(mode == TvRemoteHandler.Mode.MOUSE ?
                 R.string.tv_remote_mode_mouse : R.string.tv_remote_mode_player);
         tvRemoteModeOverlayView.setVisibility(View.VISIBLE);
@@ -1467,14 +1483,89 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         tvRemoteModeOverlayView.postDelayed(hideTvRemoteMode, TV_REMOTE_MODE_OVERLAY_MS);
     }
 
+    private void showStreamInfo() {
+        streamInfoOverlayView.setText(getStreamInfo());
+        streamInfoOverlayView.setVisibility(View.VISIBLE);
+        streamInfoOverlayView.postDelayed(hideStreamInfo, STREAM_INFO_MS);
+    }
+
+    private String getStreamInfo() {
+        StringBuilder info = new StringBuilder();
+        info.append(getString(R.string.stream_info_video, prefConfig.width, prefConfig.height, prefConfig.fps,
+                hostHdrEnabled ? "HDR" : "SDR"));
+        info.append('\n').append(getString(R.string.stream_info_bitrate, prefConfig.bitrate / KBPS_PER_MBPS));
+        info.append('\n').append(getString(R.string.stream_info_audio, getAudioName()));
+        if (hasTvRemote()) {
+            info.append('\n').append(getString(tvRemoteHandler.getMode() == TvRemoteHandler.Mode.MOUSE ?
+                    R.string.tv_remote_mode_mouse : R.string.tv_remote_mode_player));
+            info.append('\n').append(getString(R.string.stream_info_remote_hint));
+        }
+        return info.toString();
+    }
+
+    private String getAudioName() {
+        if (prefConfig.audioConfiguration.equals(MoonBridge.AUDIO_CONFIGURATION_71_SURROUND)) {
+            return "7.1";
+        }
+        return prefConfig.audioConfiguration.equals(MoonBridge.AUDIO_CONFIGURATION_51_SURROUND) ?
+                "5.1" : getString(R.string.stream_info_stereo);
+    }
+
+    private static boolean hasTvRemote() {
+        return Arrays.stream(InputDevice.getDeviceIds())
+                .anyMatch(deviceId -> ControllerHandler.isTvRemote(InputDevice.getDevice(deviceId)));
+    }
+
+    private void setHostCursorHidden(boolean hidden) {
+        if (hostCursorHidden != hidden) {
+            hostCursorHidden = hidden;
+            toggleHostCursor();
+        }
+    }
+
+    /**
+     * Sunshine shows or hides the cursor in the video when it receives Ctrl+Alt+Shift+N.
+     * It can't tell us the current state, and it keeps the state after the stream ends.
+     */
+    private void toggleHostCursor() {
+        short[] modifierKeys = {
+                keyboardTranslator.translate(KeyEvent.KEYCODE_CTRL_LEFT, -1),
+                keyboardTranslator.translate(KeyEvent.KEYCODE_ALT_LEFT, -1),
+                keyboardTranslator.translate(KeyEvent.KEYCODE_SHIFT_LEFT, -1)
+        };
+        short cursorKey = keyboardTranslator.translate(KeyEvent.KEYCODE_N, -1);
+        byte modifiers = KeyboardPacket.MODIFIER_CTRL | KeyboardPacket.MODIFIER_ALT | KeyboardPacket.MODIFIER_SHIFT;
+
+        for (short modifierKey : modifierKeys) {
+            conn.sendKeyboardInput(modifierKey, KeyboardPacket.KEY_DOWN, modifiers, (byte) 0);
+        }
+        conn.sendKeyboardInput(cursorKey, KeyboardPacket.KEY_DOWN, modifiers, (byte) 0);
+        conn.sendKeyboardInput(cursorKey, KeyboardPacket.KEY_UP, modifiers, (byte) 0);
+
+        // Sunshine doesn't pass N to Windows, which would then see only the modifiers and could
+        // switch the keyboard layout when they're released. Another key press prevents that.
+        conn.sendKeyboardInput(UNASSIGNED_KEY, KeyboardPacket.KEY_DOWN, modifiers, (byte) 0);
+        conn.sendKeyboardInput(UNASSIGNED_KEY, KeyboardPacket.KEY_UP, modifiers, (byte) 0);
+
+        for (short modifierKey : modifierKeys) {
+            conn.sendKeyboardInput(modifierKey, KeyboardPacket.KEY_UP, (byte) 0, (byte) 0);
+        }
+    }
+
     @Override
     public void onTvRemoteMenuRequested() {
-        openQuickMenu((short) 0);
+        openQuickMenu((short) 0, List.of());
     }
 
     @Override
     public void onTvRemoteDisconnectRequested() {
-        finish();
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(R.string.title_disconnect)
+                .setMessage(R.string.disconnect_message)
+                .setPositiveButton(R.string.quick_menu_disconnect, (clickedDialog, button) -> finish())
+                .setNegativeButton(R.string.disconnect_stay, null)
+                .show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).requestFocus();
     }
 
     @Override
@@ -1484,6 +1575,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public boolean handleKeyUp(KeyEvent event) {
+        // Until the stream starts, the system handles keys, so the back button cancels the connection
+        if (loadingScreen.isVisible()) {
+            return false;
+        }
+
         // Pass-through virtual navigation keys
         if ((event.getFlags() & KeyEvent.FLAG_VIRTUAL_HARD_KEY) != 0) {
             return false;
@@ -1589,18 +1685,30 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     @Override
-    public void openQuickMenu(short controllerNumber) {
+    public void openGamepadMenu(short controllerNumber, boolean mouseModeActive, Runnable toggleMouseMode) {
+        openQuickMenu(controllerNumber, List.of(QuickMenu.Item.action(
+                mouseModeActive ? R.string.quick_menu_mouse_mode_off : R.string.quick_menu_mouse_mode_on, toggleMouseMode)));
+    }
+
+    private void openQuickMenu(short controllerNumber, List<QuickMenu.Item> gamepadItems) {
         if (!connected || isFinishing()) {
             return;
         }
 
-        new QuickMenu(this, List.of(
-                // The keyboard can only be shown once our window has focus again
+        List<QuickMenu.Item> items = new ArrayList<>(gamepadItems);
+        items.addAll(List.of(
                 QuickMenu.Item.action(R.string.quick_menu_keyboard,
-                        () -> streamView.postDelayed(this::toggleKeyboard, QUICK_MENU_CLOSE_DELAY_MS)),
+                        () -> TextInputDialog.show(this, this::typeText)),
                 QuickMenu.Item.action(R.string.quick_menu_guide,
                         () -> controllerHandler.pressGuideButton(controllerNumber)),
                 QuickMenu.Item.action(R.string.quick_menu_right_click, this::sendRightClick),
+                QuickMenu.Item.action(R.string.quick_menu_toggle_cursor, this::toggleHostCursor),
+                QuickMenu.Item.submenu(R.string.quick_menu_start, List.of(
+                        QuickMenu.Item.action(R.string.quick_menu_start_menu, () -> pressKey(KeyEvent.KEYCODE_META_LEFT)),
+                        QuickMenu.Item.action(R.string.quick_menu_search,
+                                () -> sendShortcut(KeyEvent.KEYCODE_META_LEFT, KeyboardPacket.MODIFIER_META, KeyEvent.KEYCODE_S)),
+                        QuickMenu.Item.action(R.string.quick_menu_explorer,
+                                () -> sendShortcut(KeyEvent.KEYCODE_META_LEFT, KeyboardPacket.MODIFIER_META, KeyEvent.KEYCODE_E)))),
                 QuickMenu.Item.submenu(R.string.quick_menu_windows, List.of(
                         QuickMenu.Item.action(R.string.quick_menu_switch_window,
                                 () -> sendShortcut(KeyEvent.KEYCODE_ALT_LEFT, KeyboardPacket.MODIFIER_ALT, KeyEvent.KEYCODE_TAB)),
@@ -1609,7 +1717,21 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 QuickMenu.Item.action(R.string.quick_menu_close_window,
                         () -> sendShortcut(KeyEvent.KEYCODE_ALT_LEFT, KeyboardPacket.MODIFIER_ALT, KeyEvent.KEYCODE_F4)),
                 QuickMenu.Item.action(R.string.quick_menu_disconnect, this::finish)
-        )).show();
+        ));
+        new QuickMenu(this, items).show();
+    }
+
+    private void typeText(String text, boolean pressEnter) {
+        conn.sendUtf8Text(text);
+        if (pressEnter) {
+            pressKey(KeyEvent.KEYCODE_ENTER);
+        }
+    }
+
+    private void pressKey(int keyCode) {
+        short key = keyboardTranslator.translate(keyCode, -1);
+        conn.sendKeyboardInput(key, KeyboardPacket.KEY_DOWN, (byte) 0, (byte) 0);
+        streamView.postDelayed(() -> conn.sendKeyboardInput(key, KeyboardPacket.KEY_UP, (byte) 0, (byte) 0), SHORTCUT_PRESS_MS);
     }
 
     private void sendRightClick() {
@@ -2339,9 +2461,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (spinner != null) {
-                    spinner.setMessage(getResources().getString(R.string.conn_starting) + " " + stage);
-                }
+                loadingScreen.setStatus(getResources().getString(R.string.conn_starting) + " " + stage);
             }
         });
     }
@@ -2357,6 +2477,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             controllerHandler.stop();
             tvRemoteHandler.releaseAll();
+            setHostCursorHidden(false);
 
             // Update GameManager state to indicate we're no longer in game
             UiHelper.notifyStreamEnded(this);
@@ -2383,10 +2504,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (spinner != null) {
-                    spinner.dismiss();
-                    spinner = null;
-                }
+                loadingScreen.hide();
 
                 if (!displayedFailureDialog) {
                     displayedFailureDialog = true;
@@ -2532,10 +2650,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (spinner != null) {
-                    spinner.dismiss();
-                    spinner = null;
-                }
+                loadingScreen.hide();
 
                 connected = true;
                 connecting = false;
@@ -2546,6 +2661,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 }
 
                 updatePipAutoEnter();
+                showStreamInfo();
 
                 // Hide the mouse cursor now after a short delay.
                 // Doing it before dismissing the spinner seems to be undone
@@ -2623,6 +2739,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public void setHdrMode(boolean enabled, byte[] hdrMetadata) {
         LimeLog.info("Display HDR mode: " + (enabled ? "enabled" : "disabled"));
         decoderRenderer.setHdrMode(enabled, hdrMetadata);
+        runOnUiThread(() -> {
+            hostHdrEnabled = enabled;
+            streamInfoOverlayView.setText(getStreamInfo());
+        });
     }
 
     @Override

@@ -22,6 +22,7 @@ import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.preferences.StreamSettings;
 import com.limelight.ui.AdapterFragment;
 import com.limelight.ui.AdapterFragmentCallbacks;
+import com.limelight.update.AppUpdater;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.HelpLauncher;
 import com.limelight.utils.ServerHelper;
@@ -315,12 +316,14 @@ public class PcView extends Activity implements AdapterFragmentCallbacks {
 
         inForeground = true;
         startComputerUpdates();
+        AppUpdater.getInstance(this).onActivityResumed(this);
     }
 
     @Override
     protected void onPause() {
         super.onPause();
 
+        AppUpdater.getInstance(this).onActivityPaused();
         inForeground = false;
         autoOpenComputerUuid = null;
         stopComputerUpdates(false);

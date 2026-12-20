@@ -168,6 +168,10 @@
                 android:value="true" />
         </activity>
 
+        <receiver
+            android:name=".update.InstallResultReceiver"
+            android:exported="false" />
+
         <service
             android:name=".discovery.DiscoveryService"
             android:label="mDNS PC Auto-Discovery Service" />

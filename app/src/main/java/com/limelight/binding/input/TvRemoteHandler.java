@@ -16,6 +16,8 @@ import java.util.Set;
  * Controls the host with a TV remote, which only has a D-pad and a few other buttons.
  * Play/Pause switches between moving the mouse and controlling a media player with the keyboard.
  * Holding it opens the quick menu. Back sends Escape, and holding it disconnects.
+ * In mouse mode, OK clicks, holding it clicks the right button, and OK with an arrow drags.
+ * Pressing an arrow twice in mouse mode moves the cursor across a third of the screen.
  *
  * All methods must be called on the main thread.
  */
@@ -63,6 +65,11 @@ public class TvRemoteHandler {
     private static final int ACCELERATION_DELAY_MS = 500;
     private static final int ACCELERATION_DURATION_MS = 1200;
 
+    // A jump is split into several moves, because the host may accelerate a single long move
+    private static final int DOUBLE_PRESS_MS = 250;
+    private static final int JUMP_MOVES = 10;
+    private static final double JUMP_SCREEN_PART = 1 / 3.0;
+
     // All distances are relative to the stream width, so they look the same at any resolution
     private static final double STEP_DISTANCE = 1 / 320.0;
     private static final double MIN_SPEED_PER_SECOND = 0.12;
@@ -75,29 +82,47 @@ public class TvRemoteHandler {
     private final NvConnection conn;
     private final KeyboardTranslator keyboardTranslator;
     private final int streamWidth;
+    private final int streamHeight;
     private final double speedMultiplier;
     private final Listener listener;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable moveRunnable = this::moveWhileHeld;
+    private final Runnable jumpRunnable = this::continueJump;
     private final Runnable scrollRunnable = this::scrollWhileHeld;
     private final Runnable longPressRunnable = this::onLongPress;
+    private final Runnable rightClickRunnable = this::onLongClick;
 
     private final Set<Integer> heldKeys = new HashSet<>();
     private Mode mode = Mode.MOUSE;
     private int pendingLongPressKey = KeyEvent.KEYCODE_UNKNOWN;
+
+    // OK is held, but it isn't clear yet if it's a click, a right-click or a drag
+    private boolean clickPending;
+    private boolean dragging;
 
     private long moveStartTime;
     private long lastMoveTime;
     private double remainderX;
     private double remainderY;
 
+    private int lastArrowKey = KeyEvent.KEYCODE_UNKNOWN;
+    private long lastArrowPressTime;
+    private int jumpDirectionX;
+    private int jumpDirectionY;
+    private int remainingJumpMoves;
+
     public TvRemoteHandler(NvConnection conn, KeyboardTranslator keyboardTranslator, int streamWidth,
-                           int speedPercentage, Listener listener) {
+                           int streamHeight, int speedPercentage, Listener listener) {
         this.conn = conn;
         this.keyboardTranslator = keyboardTranslator;
         this.streamWidth = streamWidth;
+        this.streamHeight = streamHeight;
         this.speedMultiplier = speedPercentage / FULL_PERCENTAGE;
         this.listener = listener;
+    }
+
+    public Mode getMode() {
+        return mode;
     }
 
     public boolean handleKeyDown(KeyEvent event) {
@@ -127,14 +152,78 @@ public class TvRemoteHandler {
 
     private void pressMouseKey(int keyCode) {
         if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
-            conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
+            pressOk();
         }
         else if (SCROLL_KEYS.contains(keyCode)) {
             startScrolling();
         }
         else {
+            if (clickPending) {
+                startDragging();
+            }
+            pressArrow(keyCode);
+        }
+    }
+
+    private void pressArrow(int keyCode) {
+        if (isDoublePress(keyCode)) {
+            startJump();
+        }
+        else {
             startMoving();
         }
+    }
+
+    private void pressOk() {
+        if (getDirectionX() != 0 || getDirectionY() != 0) {
+            startDragging();
+        }
+        else {
+            clickPending = true;
+            handler.postDelayed(rightClickRunnable, LONG_PRESS_MS);
+        }
+    }
+
+    private void startDragging() {
+        cancelClick();
+        dragging = true;
+        conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
+    }
+
+    private void releaseOk() {
+        if (dragging) {
+            dragging = false;
+            conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
+        }
+        else if (clickPending) {
+            cancelClick();
+            click(MouseButtonPacket.BUTTON_LEFT);
+        }
+    }
+
+    private void onLongClick() {
+        clickPending = false;
+        click(MouseButtonPacket.BUTTON_RIGHT);
+    }
+
+    private void click(byte mouseButton) {
+        conn.sendMouseButtonDown(mouseButton);
+        handler.postDelayed(() -> conn.sendMouseButtonUp(mouseButton), KEY_PRESS_MS);
+    }
+
+    private void cancelClick() {
+        clickPending = false;
+        handler.removeCallbacks(rightClickRunnable);
+    }
+
+    private boolean isDoublePress(int keyCode) {
+        long now = SystemClock.uptimeMillis();
+        boolean doublePress = keyCode == lastArrowKey && now - lastArrowPressTime <= DOUBLE_PRESS_MS && heldKeys.size() == 1;
+
+        // The next press after a jump starts over
+        lastArrowKey = doublePress ? KeyEvent.KEYCODE_UNKNOWN : keyCode;
+        lastArrowPressTime = now;
+        return doublePress;
     }
 
     public boolean handleKeyUp(KeyEvent event) {
@@ -154,8 +243,10 @@ public class TvRemoteHandler {
      */
     public void releaseAll() {
         handler.removeCallbacks(moveRunnable);
+        handler.removeCallbacks(jumpRunnable);
         handler.removeCallbacks(scrollRunnable);
         cancelLongPress();
+        cancelClick();
 
         Set<Integer> keys = new HashSet<>(heldKeys);
         heldKeys.clear();
@@ -175,7 +266,7 @@ public class TvRemoteHandler {
             sendPlayerKey(keyCode, KeyboardPacket.KEY_UP);
         }
         else if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
-            conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
+            releaseOk();
         }
     }
 
@@ -240,12 +331,42 @@ public class TvRemoteHandler {
         return getHeld(KeyEvent.KEYCODE_CHANNEL_UP) - getHeld(KeyEvent.KEYCODE_CHANNEL_DOWN);
     }
 
+    private void startJump() {
+        handler.removeCallbacks(moveRunnable);
+        handler.removeCallbacks(jumpRunnable);
+        remainderX = 0;
+        remainderY = 0;
+
+        // The button may be released before the jump ends
+        jumpDirectionX = getDirectionX();
+        jumpDirectionY = getDirectionY();
+        remainingJumpMoves = JUMP_MOVES;
+        continueJump();
+    }
+
+    private void continueJump() {
+        moveBy(jumpDirectionX * JUMP_SCREEN_PART * streamWidth / JUMP_MOVES,
+                jumpDirectionY * JUMP_SCREEN_PART * streamHeight / JUMP_MOVES);
+
+        remainingJumpMoves--;
+        if (remainingJumpMoves > 0) {
+            handler.postDelayed(jumpRunnable, MOVE_INTERVAL_MS);
+        }
+        else {
+            scheduleMoveWhileHeld();
+        }
+    }
+
     private void startMoving() {
         handler.removeCallbacks(moveRunnable);
+        handler.removeCallbacks(jumpRunnable);
         remainderX = 0;
         remainderY = 0;
         move(STEP_DISTANCE);
+        scheduleMoveWhileHeld();
+    }
 
+    private void scheduleMoveWhileHeld() {
         moveStartTime = SystemClock.uptimeMillis() + HOLD_DELAY_MS;
         lastMoveTime = moveStartTime;
         handler.postDelayed(moveRunnable, HOLD_DELAY_MS);
@@ -269,9 +390,13 @@ public class TvRemoteHandler {
     }
 
     private void move(double distance) {
+        moveBy(getDirectionX() * distance * streamWidth, getDirectionY() * distance * streamWidth);
+    }
+
+    private void moveBy(double distanceX, double distanceY) {
         // Keep the fractions for the next time, otherwise slow movement would be uneven
-        remainderX += getDirectionX() * distance * streamWidth;
-        remainderY += getDirectionY() * distance * streamWidth;
+        remainderX += distanceX;
+        remainderY += distanceY;
 
         short deltaX = (short) remainderX;
         short deltaY = (short) remainderY;

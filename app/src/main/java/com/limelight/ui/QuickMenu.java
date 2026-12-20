@@ -1,13 +1,15 @@
 package com.limelight.ui;
 
 import android.app.Activity;
-import android.app.AlertDialog;
+import android.app.Dialog;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.Adapter;
 import android.widget.ArrayAdapter;
+import android.widget.LinearLayout;
 import android.widget.ListView;
 
 import com.limelight.R;
@@ -42,7 +44,8 @@ public class QuickMenu {
     private final Activity activity;
     private final List<Item> items;
 
-    private AlertDialog dialog;
+    private Dialog dialog;
+    private View menuView;
     private ListView mainColumn;
     private ListView submenuColumn;
 
@@ -52,7 +55,7 @@ public class QuickMenu {
     }
 
     public void show() {
-        View menuView = activity.getLayoutInflater().inflate(R.layout.quick_menu, null);
+        menuView = activity.getLayoutInflater().inflate(R.layout.quick_menu, null);
         mainColumn = menuView.findViewById(R.id.quickMenuMain);
         submenuColumn = menuView.findViewById(R.id.quickMenuSubmenu);
 
@@ -60,15 +63,24 @@ public class QuickMenu {
         mainColumn.setOnKeyListener((column, keyCode, event) -> handleMainKey(keyCode, event));
         submenuColumn.setOnKeyListener((column, keyCode, event) -> handleSubmenuKey(keyCode, event));
 
-        dialog = new AlertDialog.Builder(activity)
-                .setTitle(R.string.title_quick_menu)
-                .setView(menuView)
-                .show();
+        dialog = new Dialog(activity, R.style.QuickMenuTheme);
+        dialog.setContentView(menuView);
 
         // Stay at the side, so the menu doesn't move when a submenu opens
         Window dialogWindow = dialog.getWindow();
         dialogWindow.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        dialogWindow.setLayout(WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT);
+        WindowManager.LayoutParams attributes = dialogWindow.getAttributes();
+        attributes.x = activity.getResources().getDimensionPixelSize(R.dimen.quick_menu_margin);
+        dialogWindow.setAttributes(attributes);
+
+        fitWindow();
+        dialog.show();
+    }
+
+    // Android limits the width of dialogs that wrap their content, which would cut off the submenu
+    private void fitWindow() {
+        menuView.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+        dialog.getWindow().setLayout(menuView.getMeasuredWidth(), menuView.getMeasuredHeight());
     }
 
     private void fillColumn(ListView column, List<Item> columnItems) {
@@ -78,8 +90,25 @@ public class QuickMenu {
             titles.add(columnItem.submenu.isEmpty() ? title : activity.getString(R.string.quick_menu_submenu_title, title));
         }
 
-        column.setAdapter(new ArrayAdapter<>(activity, android.R.layout.simple_list_item_1, titles));
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(activity, R.layout.quick_menu_item, titles);
+        column.setAdapter(adapter);
+        fitColumn(column, adapter);
         column.setOnItemClickListener((parent, row, position, id) -> select(columnItems.get(position)));
+    }
+
+    // A list can't wrap its content by itself, because it doesn't measure all rows
+    private void fitColumn(ListView column, Adapter adapter) {
+        int width = 0;
+        int height = column.getPaddingTop() + column.getPaddingBottom();
+        for (int i = 0; i < adapter.getCount(); i++) {
+            View row = adapter.getView(i, null, column);
+            row.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED);
+            width = Math.max(width, row.getMeasuredWidth());
+            height += row.getMeasuredHeight();
+        }
+
+        column.getLayoutParams().width = width;
+        column.getLayoutParams().height = height;
     }
 
     private void select(Item selectedItem) {
@@ -94,13 +123,24 @@ public class QuickMenu {
 
     private void openSubmenu(Item parentItem) {
         fillColumn(submenuColumn, parentItem.submenu);
+        alignSubmenu(mainColumn.getChildAt(items.indexOf(parentItem)));
         submenuColumn.setVisibility(View.VISIBLE);
+        fitWindow();
         submenuColumn.requestFocus();
         submenuColumn.setSelection(0);
     }
 
+    // Put the submenu next to its parent item, but not below the end of the menu
+    private void alignSubmenu(View parentRow) {
+        LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) submenuColumn.getLayoutParams();
+        int parentTop = parentRow.getTop() - mainColumn.getPaddingTop();
+        params.topMargin = Math.max(0, Math.min(parentTop, mainColumn.getHeight() - params.height));
+        submenuColumn.setLayoutParams(params);
+    }
+
     private void closeSubmenu() {
         submenuColumn.setVisibility(View.GONE);
+        fitWindow();
         mainColumn.requestFocus();
     }
 

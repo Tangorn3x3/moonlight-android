@@ -6,5 +6,5 @@
     <dimen name="tv_channel_logo_width">80dp</dimen>
     <dimen name="tv_channel_logo_height">80dp</dimen>
 
-    <dimen name="quick_menu_column_width">340dp</dimen>
+    <dimen name="quick_menu_margin">32dp</dimen>
 </resources>
