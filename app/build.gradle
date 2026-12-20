@@ -105,7 +105,7 @@ android {
         targetSdk 36
 
         // The number after "scheduled" must grow with every release of this fork, see AppUpdater
-        versionName "12.2-scheduled.3"
+        versionName "12.2-scheduled.4"
         versionCode = 315
 
         // Generate native debug symbols to allow Google Play to symbolicate our native crashes

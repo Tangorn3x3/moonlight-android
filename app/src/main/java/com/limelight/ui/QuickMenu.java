@@ -144,7 +144,33 @@ public class QuickMenu {
         mainColumn.requestFocus();
     }
 
+    /**
+     * Moves from the first item to the last one and back. A held button stops at the end of the menu,
+     * so it's easy to reach.
+     */
+    private static boolean wrapSelection(ListView column, int keyCode, KeyEvent event) {
+        if (event.getAction() != KeyEvent.ACTION_DOWN || event.getRepeatCount() > 0) {
+            return false;
+        }
+
+        int position = column.getSelectedItemPosition();
+        int lastPosition = column.getCount() - 1;
+        if (keyCode == KeyEvent.KEYCODE_DPAD_UP && position == 0) {
+            column.setSelection(lastPosition);
+            return true;
+        }
+        if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && position == lastPosition) {
+            column.setSelection(0);
+            return true;
+        }
+        return false;
+    }
+
     private boolean handleMainKey(int keyCode, KeyEvent event) {
+        if (wrapSelection(mainColumn, keyCode, event)) {
+            return true;
+        }
+
         int position = mainColumn.getSelectedItemPosition();
         if (keyCode != KeyEvent.KEYCODE_DPAD_RIGHT || event.getAction() != KeyEvent.ACTION_DOWN ||
                 position < 0 || items.get(position).submenu.isEmpty()) {
@@ -156,6 +182,10 @@ public class QuickMenu {
     }
 
     private boolean handleSubmenuKey(int keyCode, KeyEvent event) {
+        if (wrapSelection(submenuColumn, keyCode, event)) {
+            return true;
+        }
+
         if (keyCode != KeyEvent.KEYCODE_DPAD_LEFT && keyCode != KeyEvent.KEYCODE_BACK) {
             return false;
         }
